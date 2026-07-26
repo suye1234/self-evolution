@@ -29,6 +29,7 @@ Memory -> Learning -> Evolution
 
 - [AI 自进化：从经验存储到受控的行为改变](docs/self-evolution-framework.md)
 - [Memory v1：运维告警案例记忆设计](docs/plans/2026-07-27-memory-v1-design.md)
+- [Memory v1 实施计划](docs/plans/2026-07-27-memory-v1-implementation.md)
 - [文档设计](docs/plans/2026-07-27-self-evolution-framework-design.md)
 - [实施计划](docs/plans/2026-07-27-self-evolution-framework-implementation.md)
 

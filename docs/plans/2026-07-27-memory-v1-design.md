@@ -173,11 +173,13 @@ operator_comment
 incident_outcome
 ```
 
-Memory v1 不保存未脱敏的原始日志。Secret、Token 和 PII 在持久化之前处理，存储对象称为 Sanitized Intake Artifact。`content` 在正常业务流程中不可更新，外部内容变化时新增 Evidence。`trust_level` 表示来源权威性，不代表内容天然正确。
+Memory v1 不保存未脱敏的原始日志，也不接受被分类为 `regulated` 的数据。Secret、Token 和 PII 在持久化之前处理，存储对象称为 Sanitized Intake Artifact。`content` 在正常业务流程中不可更新，外部内容变化时新增 Evidence。`trust_level` 表示来源权威性，不代表内容天然正确。
 
-合规删除是不可变规则的唯一例外。特权数据库过程可以加密擦除 `content` 并保留 Tombstone、哈希和 `evidence_erased` 审计事件；普通应用角色没有 Update 或 Delete 权限。`source_content_hash` 使用 Tenant Keyed HMAC，而不是可离线猜测低熵内容的裸 Hash。
+特权擦除是不可变规则的唯一例外。数据库过程可以逻辑擦除 `content` 并保留 Tombstone、哈希和 `evidence_erased` 审计事件；普通应用角色没有 Update 或 Delete 权限。`source_content_hash` 使用 Tenant Keyed HMAC，而不是可离线猜测低熵内容的裸 Hash。
 
 擦除事务必须同步停用检索、清空 Active Verification、递增 Retrieval Generation，并删除该案例的 Embedding。随后从剩余 Evidence 重建 Projection，清理 Tenant-scoped Cache。Event Payload 和 Idempotency Response 禁止复制 Evidence Content，只保存不敏感的 ID、Hash 和状态；否则追加账本本身会绕过擦除。
+
+Memory v1 的逻辑擦除不承诺从 PostgreSQL WAL、快照或备份中完成密码学销毁。部署方必须让备份遵循明确的保留和删除策略。在引入外部密钥管理、Envelope Encryption 和备份 Key Destruction 之前，API 必须拒绝 `regulated` Evidence，文档和 UI 不能宣称支持合规级密码学擦除。
 
 数据库通过角色权限和 Trigger 拒绝普通 Evidence Update/Delete。所有子表使用 `(tenant_id, case_id)` 复合外键并设置 `ON DELETE RESTRICT`。
 
@@ -468,6 +470,8 @@ Memory 在比较前验证类型、来源、时效和最低 Trust Level。来源�
 
 Source Attestation 绑定 Active Tenant、Fact Path、Value Hash、`observed_at`、`expires_at`、Nonce 和 JWT ID。服务校验签名、Audience、Connector Subject、允许的 Fact Path、时间窗口和一次性 JWT ID，防止伪造与重放。
 
+Search 虽不修改 Case Memory，但会在一个短事务中消费 Attestation JWT ID。客户端提供 `Request-ID`；同一 Tenant、同一 Request ID 和同一 Attestation Hash 的安全重试可以复用消费记录，不同请求不能重放 JWT ID。只有 Attestation 全部验证并消费成功后才执行检索。
+
 `ContextEvidenceResolver` 根据 `(tenant_id, source_id, evidence_ref)` 解析当前证据，并再次执行授权和 Sensitivity 检查。测试环境提供签名 Fixture Connector；生产 Connector 接入不属于 Memory v1，但协议和验证器属于 v1。
 
 `trust_level` 只由 Registry 分配，忽略调用方声明的等级。普通用户或 Agent 直接提交的事实最多是 `operator_assertion`，不能满足要求 `system_of_record` 的 Predicate。
@@ -697,7 +701,7 @@ Conflict 只在两个 `same_context` 案例都为 `applicable`、有效时间重
 
 为降低下游锚定风险，Search Response 只有在案例为 `applicable` 时才返回 `historical_outcome`。对于 `insufficient_evidence`、`not_applicable` 或 `analogy`，历史结果只允许有权限的人通过 Case Detail 查看，不进入 Agent 的 Search Context。
 
-响应不包含 `answer`、`should_page` 或 `should_suppress_alert` 字段。调用 Agent 的工具契约明确禁止把 `analogy` 支持为当前分类，也禁止 Memory Packet 触发自动分类或告警抑制。端到端测试必须验证该边界。
+响应不包含 `answer`、`should_page` 或 `should_suppress_alert` 字段。Memory v1 提供只读 `AdvisoryMemoryTool` Contract，仅暴露 Search，工具本身没有分类、Pager 或抑制动作。调用 Agent 的上层策略仍需禁止把 `analogy` 支持为当前分类；Memory v1 的可执行验收边界是 Tool Schema 不包含任何写动作，且 Search 不能产生动作调用。对 LLM 自然语言行为的评测属于 Agent 层，不由 Memory v1 声称保证。
 
 ## 检索降级语义
 
@@ -853,7 +857,8 @@ degraded_mode = semantic_unavailable
 - 写入、验证、启用和停用操作记录 Actor、时间、来源和请求 ID；
 - Tenant 的数据、索引、权限和缓存必须隔离；
 - 原始反馈与生产可检索案例必须隔离；
-- 删除请求按合规要求执行，同时保留不包含敏感内容的审计记录；
+- v1 拒绝 regulated Evidence，只对已脱敏 Artifact 提供逻辑擦除和派生数据清理；
+- 备份按部署策略到期删除，v1 不宣称密码学擦除；
 - LLM 不能同时生成候选经验并批准其生效。
 
 ## 技术选型
@@ -959,7 +964,7 @@ expected:
 | Analogy 关系识别率 | 100% |
 | Embedding 故障时请求成功率 | 100% |
 | Embedding 故障时 Relevant Recall@5 | >= 80% |
-| Agent 自动分类或抑制动作 | 0 |
+| Memory Tool 分类或抑制字段/动作 | 0 |
 
 最重要的安全指标是：
 
